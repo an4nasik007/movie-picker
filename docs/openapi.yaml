@@ -1,0 +1,317 @@
+openapi: 3.0.3
+info:
+  title: Movie Picker Backend MVP
+  version: 1.0.0
+  description: Комнаты для совместного выбора фильмов. Голоса участников не раскрываются через события.
+servers:
+  - url: http://localhost:8080
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+    AuthInput:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, format: email}
+        password: {type: string, minLength: 8, maxLength: 72}
+    AuthOutput:
+      type: object
+      properties:
+        user_id: {type: integer, format: int64}
+        access_token: {type: string}
+        token_type: {type: string, example: Bearer}
+    Filters:
+      type: object
+      properties:
+        genres: {type: array, items: {type: integer}}
+        year_from: {type: integer}
+        year_to: {type: integer}
+        min_rating: {type: number, minimum: 0, maximum: 10}
+        exclude_watched: {type: boolean}
+    Movie:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        title: {type: string}
+        overview: {type: string}
+        poster_path: {type: string}
+        release_date: {type: string}
+        rating: {type: number}
+    Vote:
+      type: object
+      required: [movie_id, choice]
+      properties:
+        movie_id: {type: integer, format: int64}
+        choice: {type: string, enum: [like, skip]}
+    Event:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        kind: {type: string, enum: [member.joined, room.filters, room.started, vote.progress, match.found, room.finished]}
+        payload: {type: object}
+        created_at: {type: string, format: date-time}
+    RoomState:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        host_id: {type: integer, format: int64}
+        status: {type: string, enum: [lobby, active, finished]}
+        filters: {$ref: '#/components/schemas/Filters'}
+        members: {type: array, items: {type: integer, format: int64}}
+        movies: {type: array, items: {$ref: '#/components/schemas/Movie'}}
+        my_votes: {type: object, additionalProperties: {type: string, enum: [like, skip]}}
+        matches: {type: array, items: {type: integer, format: int64}}
+        last_event_id: {type: integer, format: int64}
+  parameters:
+    roomId:
+      in: path
+      name: id
+      required: true
+      schema: {type: integer, format: int64}
+  responses:
+    BadRequest:
+      description: Ошибка входных данных
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: Необходим токен
+    Forbidden:
+      description: Нет доступа к комнате или действию
+    Conflict:
+      description: Текущее состояние запрещает действие
+    CatalogFailure:
+      description: Каталог недоступен; комната остаётся в лобби
+paths:
+  /healthz:
+    get:
+      summary: Готовность сервера и БД
+      responses:
+        '200': {description: Готов}
+        '503': {description: БД недоступна}
+  /api/auth/register:
+    post:
+      summary: Регистрация
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AuthInput'}
+      responses:
+        '201':
+          description: Зарегистрирован
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthOutput'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/auth/login:
+    post:
+      summary: Вход
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AuthInput'}
+      responses:
+        '200':
+          description: Токен на 24 часа
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthOutput'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/movies:
+    get:
+      security: [{bearerAuth: []}]
+      summary: Предпросмотр каталога
+      parameters:
+        - in: query
+          name: filters
+          schema: {type: string, description: JSON объект Filters}
+      responses:
+        '200':
+          description: Фильмы
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Movie'}}
+        '502': {$ref: '#/components/responses/CatalogFailure'}
+  /api/history:
+    get:
+      security: [{bearerAuth: []}]
+      summary: ID просмотренных фильмов пользователя
+      responses:
+        '200': {description: Объект с movie_ids}
+    post:
+      security: [{bearerAuth: []}]
+      summary: Добавить просмотренный фильм
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [movie_id]
+              properties:
+                movie_id: {type: integer, format: int64}
+      responses:
+        '204': {description: Добавлено или уже есть}
+  /api/history/{movieId}:
+    delete:
+      security: [{bearerAuth: []}]
+      summary: Удалить фильм из истории
+      parameters:
+        - in: path
+          name: movieId
+          required: true
+          schema: {type: integer, format: int64}
+      responses:
+        '204': {description: Удалено или уже отсутствует}
+  /api/rooms:
+    post:
+      security: [{bearerAuth: []}]
+      summary: Создать комнату
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Filters'}
+      responses:
+        '201': {description: ID, PIN и invite_token; секреты возвращаются только хосту}
+  /api/rooms/join:
+    post:
+      security: [{bearerAuth: []}]
+      summary: Войти по PIN; 5 попыток за 15 минут на пользователя и IP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: {type: string, pattern: '^[0-9]{4}$'}
+      responses:
+        '200': {description: room_id}
+        '404': {description: Активная комната не найдена}
+        '429': {description: Лимит попыток}
+  /api/rooms/join-link:
+    post:
+      security: [{bearerAuth: []}]
+      summary: Войти по случайному токену приглашения
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invite_token]
+              properties:
+                invite_token: {type: string}
+      responses:
+        '200': {description: room_id}
+  /api/rooms/{id}/:
+    get:
+      security: [{bearerAuth: []}]
+      summary: Снимок комнаты для восстановления после переподключения
+      parameters: [{$ref: '#/components/parameters/roomId'}]
+      responses:
+        '200':
+          description: Состояние
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoomState'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/rooms/{id}/filters:
+    patch:
+      security: [{bearerAuth: []}]
+      summary: Изменить фильтры в лобби; только хост
+      parameters: [{$ref: '#/components/parameters/roomId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Filters'}
+      responses:
+        '200': {description: Новые фильтры}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/rooms/{id}/start:
+    post:
+      security: [{bearerAuth: []}]
+      summary: Зафиксировать состав и подборку; только хост
+      parameters: [{$ref: '#/components/parameters/roomId'}]
+      responses:
+        '200': {description: Количество фильмов}
+        '422': {description: После фильтрации нет фильмов}
+        '502': {$ref: '#/components/responses/CatalogFailure'}
+  /api/rooms/{id}/movies:
+    get:
+      security: [{bearerAuth: []}]
+      summary: Зафиксированная подборка
+      parameters: [{$ref: '#/components/parameters/roomId'}]
+      responses:
+        '200': {description: Список Movie}
+  /api/rooms/{id}/votes:
+    post:
+      security: [{bearerAuth: []}]
+      summary: Один неизменяемый голос на пользователя и фильм
+      parameters: [{$ref: '#/components/parameters/roomId'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Vote'}
+      responses:
+        '201': {description: Голос учтён, match указывает на единогласие}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/rooms/{id}/matches:
+    get:
+      security: [{bearerAuth: []}]
+      summary: Все фильмы с единогласным like
+      parameters: [{$ref: '#/components/parameters/roomId'}]
+      responses:
+        '200': {description: Массив movie_id}
+  /api/rooms/{id}/finish:
+    post:
+      security: [{bearerAuth: []}]
+      summary: Завершить комнату; только хост
+      parameters: [{$ref: '#/components/parameters/roomId'}]
+      responses:
+        '200': {description: Комната завершена}
+  /api/rooms/{id}/events:
+    get:
+      security: [{bearerAuth: []}]
+      summary: События после курсора, до 500 за запрос
+      parameters:
+        - {$ref: '#/components/parameters/roomId'}
+        - in: query
+          name: after
+          schema: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200':
+          description: Упорядоченный массив Event; при 500 записях повторить запрос с последним id
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Event'}}
+  /api/rooms/{id}/ws:
+    get:
+      security: [{bearerAuth: []}]
+      summary: WebSocket, события Event в JSON
+      description: Для браузера допускается token в query. Передать after для воспроизведения пропущенных событий. После разрыва обновить состояние GET /api/rooms/{id}/ и продолжить по last_event_id.
+      parameters:
+        - {$ref: '#/components/parameters/roomId'}
+        - in: query
+          name: after
+          schema: {type: integer, format: int64}
+        - in: query
+          name: token
+          schema: {type: string}
+      responses:
+        '101': {description: WebSocket подключен}

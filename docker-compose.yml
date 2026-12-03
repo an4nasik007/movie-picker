@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "127.0.0.1:55432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-movie}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./start-local.sh or create .env from .env.example}
+      POSTGRES_DB: ${POSTGRES_DB:-movie_picker}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-movie}:${POSTGRES_PASSWORD:?Run ./start-local.sh or create .env from .env.example}@postgres:5432/${POSTGRES_DB:-movie_picker}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?Run ./start-local.sh or create .env from .env.example}
+      CATALOG_MODE: ${CATALOG_MODE:-mock}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      TMDB_BASE_URL: ${TMDB_BASE_URL:-https://api.themoviedb.org/3}
+      WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-}
+      HTTP_ADDR: :8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+volumes:
+  postgres_data:

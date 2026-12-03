@@ -1,0 +1,5 @@
+.env
+.git
+server
+*.test
+*.zip
